@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>FitForge — Treino & Nutrição (HTML único)</title>
+<style>
+:root{ --bg:#0d1117; --card:#161b22; --line:#30363d; --text:#fff; --muted:#9da7b1; --accent:#22d3ee; --ok:#2ea043; --warn:#f59e0b; }
+*{ box-sizing:border-box }
+body{ margin:0; font-family:system-ui, Arial, sans-serif; background:var(--bg); color:var(--text); }
+.app{ display:flex; align-items:flex-start; justify-content:center; min-height:100vh; padding:24px }
+.box{ background:var(--card); border:1px solid var(--line); padding:18px; border-radius:14px; width:min(1000px,95vw); box-shadow:0 10px 30px rgba(0,0,0,.25); }
+.narrow{ width:360px }
+h1,h2,h3{ margin:0 0 10px }
+small{ color:var(--muted) }
+.row{ display:flex; gap:.6rem; flex-wrap:wrap; margin:.5rem 0 }
+button{ background:var(--accent); color:#001018; border:none; font-weight:800; padding:.6rem .9rem; border-radius:10px; cursor:pointer }
+button.ghost{ background:transparent; color:var(--text); border:1px solid var(--line) }
+button.red{ background:#ef4444; color:#fff }
+input, select, textarea{ width:100%; padding:.6rem .7rem; border-radius:10px; border:1px solid var(--line); background:#0b1322; color:var(--text) }
+.grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px }
+
+.kpi{ background:#0b1322; border:1px solid var(--line); border-radius:12px; padding:.7rem }
+.kpi b{ font-size:1.1rem }
+
+.progress{ height:10px; background:#0b1322; border-radius:999px; border:1px solid var(--line); overflow:hidden }
+.progress .bar{ height:100%; background:var(--ok) }
+
+.checkin-grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px }
+.cell{ background:#0b1322; border:1px solid var(--line); border-radius:10px; padding:.6rem; cursor:pointer; transition:.15s }
+.cell:hover{ border-color:#3b82f6 }
+.cell.done{ border-color:var(--ok); background:rgba(46,160,67,.15) }
+.cell.today{ outline:2px solid #3b82f6 }
+.cell small{ display:block; color:var(--muted) }
+
+.chat{ height:360px; overflow:auto; padding:8px; background:#0b1322; border:1px solid var(--line); border-radius:12px; margin:8px 0 }
+.msg{ max-width:80%; padding:10px 12px; border-radius:12px; margin:6px 0; line-height:1.4 }
+.msg.user{ margin-left:auto; background:#1f2937; border:1px solid var(--line) }
+.msg.assistant{ background:#142233; border:1px solid var(--line) }
+
+.table{ overflow:auto; border:1px solid var(--line); border-radius:12px }
+.table .hdr,.table .row{ display:flex; min-width:900px }
+.table .hdr div,.table .row div{ border-right:1px solid var(--line); padding:8px }
+.table .hdr{ background:#0b1322; font-weight:700 }
+.table .row{ background:#0d1526 }
+.table .row:nth-child(odd){ background:#0b1322 }
+.table input{ width:100%; border:1px solid var(--line); background:#091021 }
+
+.tabs{ display:flex; gap:8px; margin:.5rem 0 }
+.tabs button{ padding:.5rem .8rem }
+.tabs .active{ outline:2px solid var(--accent) }
+</style>
+</head>
+<body>
+<div class="app"><div class="box" id="root" aria-live="polite"></div></div>
+
+<script>
+/* ===== Estado global simples ===== */
+const state = {
+  page: 'home',         // home | aluno | professor | treinos | checkin | biblioteca | graficos | timer | personal
+  aluno: null,          // objeto com dados do aluno
+  project: null,        // { duration, startDate, checkins:[] }
+  mealGrid: null,       // planner nutricional
+  viewTab: 'treinos'    // guia interna (opcional)
+};
+const root = document.getElementById('root');
+const key = (id)=> `fitforge_student_${id}`;
+const loadStudent = (id)=> { try { return JSON.parse(localStorage.getItem(key(id))||'null'); } catch { return null; } };
+const saveStudent = (id, data)=> { try { localStorage.setItem(key(id), JSON.stringify(data)); } catch(e){} };
+
+/* ===== Helpers ===== */
+const clamp = (n,a,b)=> Math.max(a,Math.min(b,n));
+function percent(project){
+  if(!project?.startDate || !project?.duration) return 0;
+  const start = new Date(project.startDate);
+  const passed = Math.max(0, Math.floor((Date.now()-start)/86400000));
+  return Math.min(100, Math.round((passed/Number(project.duration))*100));
+}
+function listDays(startISO, duration){
+  if(!startISO||!duration) return [];
+  const out=[]; const start=new Date(startISO);
+  for(let i=0;i<Number(duration);i++){ const d=new Date(start); d.setDate(start.getDate()+i); out.push(d.toISOString().slice(0,10)); }
+  return out;
+}
+const todayISO = ()=> new Date().toISOString().slice(0,10);
+
+function splitFrom(goal, dias){
+  const d = clamp(Number(dias||3),3,5);
+  if(goal==="forca"){
+    return d===3? ["Full (Pesado)","Full (Técnica)","Full (Força)"]
+    : d===4? ["Upper (Força)","Lower (Força)","Upper (Força)","Lower (Força)"]
+    : ["Lower (Força)","Upper (Força)","Push (Força)","Pull (Força)","Full (Pesado)"];
+  }
+  if(goal==="emagrecimento" || goal==="definicao"){
+    return d===3? ["Full (Metab.)","Full (Metab.)","Full (Metab.)"]
+    : d===4? ["A: Inferior","B: Superior","C: Full Body","D: Metcon"]
+    : ["Push (Metab.)","Pull (Metab.)","Legs","Full (Metcon)","Glutes/Core"];
+  }
+  return d===3? ["Peito/Costas/Ombros","Pernas/Core","Braços/Glúteos"]
+    : d===4? ["Upper","Lower","Push","Pull"]
+    : ["Push","Pull","Legs","Shoulders/Arms","Glutes/Core"];
+}
+function cardioPresc(goal, d){
+  const days = Number(d||3);
+  if(goal==="emagrecimento") return { weeklyMin:150+days*10, mix:"70% LISS / 30% HIIT" };
+  if(goal==="definicao") return { weeklyMin:120+days*5, mix:"60% LISS / 40% HIIT" };
+  if(goal==="estetica") return { weeklyMin:90, mix:"80% LISS / 20% HIIT" };
+  if(goal==="forca") return { weeklyMin:60, mix:"90% LISS / 10% HIIT" };
+  return { weeklyMin:90, mix:"LISS predominante" };
+}
+
+/* ===== Render simples (sem framework) ===== */
+function h(tag, attrs={}, children=[]){
+  const el = document.createElement(tag);
+  Object.entries(attrs||{}).forEach(([k,v])=>{
+    if(k==='class') el.className = v;
+    else if(k==='style') Object.assign(el.style, v);
+    else if(k.startsWith('on') && typeof v==='function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else el.setAttribute(k, v);
+  });
+  (Array.isArray(children)? children:[children]).forEach(c=>{
+    if(c==null) return;
+    if(typeof c==='string') el.appendChild(document.createTextNode(c));
+    else el.appendChild(c);
+  });
+  return el;
+}
+function setPage(p){ state.page=p; render(); }
+
+/* ===== TELAS ===== */
+function ScreenHome(){
+  return h('div',{},[
+    h('h1',{},'🏋️‍♂️ FitForge'),
+    h('p',{},'Sua jornada começa agora.'),
+    h('div',{class:'row'},[
+      h('button',{onclick:()=>setPage('aluno')},'Sou Aluno'),
+      h('button',{class:'ghost', onclick:()=>setPage('professor')},'Sou Professor'),
+    ])
+  ]);
+}
+function ScreenProfessor(){
+  return h('div',{class:'narrow'},[
+    h('h2',{},'👨‍🏫 Área do Professor'),
+    h('p',{},'Versão HTML simples. Para multiusuário/servidor, recomendo usar Supabase posteriormente.'),
+    h('button',{class:'ghost', onclick:()=>setPage('home')},'Voltar')
+  ]);
+}
+function ScreenAlunoForm(){
+  const f = state.aluno ? {...state.aluno} : {
+    id:"", nome:"", email:"", sexo:"male",
+    idade:"", altura:"", peso:"",
+    bodyFatPct:"", visceralFat:"", muscleMassKg:"",
+    aguaPct:"", osseaKg:"", idadeCorporal:"",
+    cintura:"", quadril:"", torax:"",
+    atividade:"moderate", objetivo:"estetica",
+    diasSemana:"4", duracao:"60",
+    restricoes:"", preferencias:"", disponibilidade:"60–75 min"
+  };
+  function up(name, val){ f[name]=val; }
+  function go(){
+    f.id = (f.id||'').trim() || `STU-${(f.nome||"ALUNO").split(" ")[0].toUpperCase()}-${Math.floor(100+Math.random()*900)}`;
+    state.aluno = f;
+    const cached = loadStudent(f.id);
+    if(cached?.project) state.project = cached.project; else state.project = null;
+    if(cached?.mealGrid) state.mealGrid = cached.mealGrid; else state.mealGrid = null;
+    setPage('treinos');
+  }
+
+  const inputs = [
+    ['id','ID (opcional)'],['nome','Nome completo'],['email','Email'],
+    ['idade','Idade'],['altura','Altura (cm)'],['peso','Peso (kg)'],
+    ['bodyFatPct','% Gordura (opc.)'],['visceralFat','Gordura Visceral (opc.)'],['muscleMassKg','Massa Muscular kg (opc.)'],
+    ['aguaPct','Água % (opc.)'],['osseaKg','Massa óssea kg (opc.)'],['idadeCorporal','Idade corporal (opc.)'],
+    ['cintura','Cintura cm (opc.)'],['quadril','Quadril cm (opc.)'],['torax','Tórax cm (opc.)'],
+    ['restricoes','Restrições'],['preferencias','Preferências / Equipamentos'],['disponibilidade','Disponibilidade diária']
+  ].map(([name,ph])=> h('input',{value:f[name]??'', placeholder:ph, oninput:(e)=>up(name,e.target.value)}));
+
+  return h('div',{},[
+    h('h2',{},'📝 Dados do Aluno'),
+    h('div',{class:'grid'},[
+      h('select',{onchange:(e)=>up('sexo',e.target.value)},[
+        h('option',{value:'male', selected:f.sexo==='male'},'Masculino'),
+        h('option',{value:'female', selected:f.sexo==='female'},'Feminino')
+      ]),
+      h('select',{onchange:(e)=>up('atividade',e.target.value)},[
+        ...['sedentary','light','moderate','high','athlete'].map(v=> h('option',{value:v, selected:f.atividade===v},v))
+      ]),
+      h('select',{onchange:(e)=>up('objetivo',e.target.value)},[
+        h('option',{value:'emagrecimento', selected:f.objetivo==='emagrecimento'},'Emagrecimento'),
+        h('option',{value:'estetica', selected:f.objetivo==='estetica'},'Estética / Hipertrofia'),
+        h('option',{value:'forca', selected:f.objetivo==='forca'},'Força'),
+        h('option',{value:'definicao', selected:f.objetivo==='definicao'},'Definição')
+      ]),
+      // FIX: options com value e selected corretos
+      h('select',{onchange:(e)=>up('diasSemana',e.target.value)},[
+        h('option',{value:'3', selected:f.diasSemana==='3'},'3x/sem'),
+        h('option',{value:'4', selected:f.diasSemana==='4'},'4x/sem'),
+        h('option',{value:'5', selected:f.diasSemana==='5'},'5x/sem')
+      ]),
+      h('select',{onchange:(e)=>up('duracao',e.target.value)},[
+        h('option',{value:'30',selected:f.duracao==='30'},'30 dias'),
+        h('option',{value:'60',selected:f.duracao==='60'},'60 dias'),
+        h('option',{value:'90',selected:f.duracao==='90'},'90 dias')
+      ]),
+      ...inputs
+    ]),
+    h('div',{class:'row'},[
+      h('button',{onclick:go},'Salvar & Ir para Treinos'),
+      h('button',{class:'ghost', onclick:()=>setPage('home')},'Voltar')
+    ])
+  ]);
+}
+
+function computeMeta(aluno={}){
+  const w=+aluno.peso||0, h=+aluno.altura||0, age=+aluno.idade||0;
+  const bmi = (w&&h)? (w/((h/100)**2)) : null;
+  const sex = (aluno.sexo||'male').toLowerCase();
+  const bmr = (w&&h&&age)? Math.round(10*w + 6.25*h - 5*age + (sex==='male'?5:-161)) : null;
+  const act = {sedentary:1.2,light:1.375,moderate:1.55,high:1.725,athlete:1.9}[aluno.atividade||'moderate'];
+  const tdee = bmr? Math.round(bmr*act): null;
+  const kcal = tdee? (aluno.objetivo==='emagrecimento'?Math.round(tdee*0.8): aluno.objetivo==='definicao'?Math.round(tdee*0.9): aluno.objetivo==='forca'?Math.round(tdee*1.1):Math.round(tdee*1.05)) : null;
+  const protein = w? Math.round((aluno.objetivo==='forca'?2.2: aluno.objetivo==='estetica'?2.0:1.8)*w): null;
+  const fat = kcal? Math.round((kcal*(aluno.objetivo==='emagrecimento'?0.25:0.30))/9): null;
+  const carbs = (kcal&&protein&&fat)? Math.max(0,Math.round((kcal - protein*4 - fat*9)/4)): null;
+  return { bmi, bmr, tdee, kcal, macros: protein? {protein,fat,carbs}: null };
+}
+
+function ScreenTreinos(){
+  const aluno = state.aluno || {};
+  const meta = computeMeta(aluno);
+  const project = state.project;
+  function startProject(duration){
+    state.project = { duration:String(duration), startDate: new Date().toISOString().slice(0,10), checkins:[] };
+    persist(); render();
+  }
+  const prog = percent(project);
+  const split = splitFrom(aluno?.objetivo, aluno?.diasSemana);
+  const cardio = cardioPresc(aluno?.objetivo, aluno?.diasSemana);
+
+  return h('div',{},[
+    h('h2',{},`🏋️ Plano de ${aluno?.duracao||'60'} dias`),
+    !project ? h('div',{},[
+      h('p',{},`Olá ${aluno?.nome||'aluno'}! Inicie seu projeto:`),
+      h('div',{class:'row'},[
+        h('button',{onclick:()=>startProject(30)},'Projeto 30 dias'),
+        h('button',{onclick:()=>startProject(60)},'Projeto 60 dias'),
+        h('button',{onclick:()=>startProject(90)},'Projeto 90 dias')
+      ])
+    ])
+    : h('div',{},[
+        h('p',{},[
+          h('b',{},'Início: '), project.startDate,' • ',
+          h('b',{},'Duração: '), String(project.duration),' dias'
+        ]),
+        h('div',{class:'progress', title:`${prog}%`},[ h('div',{class:'bar', style:{width:`${prog}%`}}) ]),
+        h('small',{},`${prog}% transcorrido`),
+        h('h3',{style:{marginTop:'12px'}},`Divisão sugerida (${aluno?.diasSemana||3}x/sem)`),
+        h('ul',{}, split.map(s=> h('li',{},s))),
+        h('div',{class:'kpi'},[ h('b',{},`Cardio:`),' ', `${cardio.weeklyMin} min/sem — ${cardio.mix}` ]),
+        h('div',{class:'row', style:{marginTop:'8px'}},[
+          h('button',{onclick:()=>setPage('checkin')},'Ir para Check-in diário'),
+          h('button',{class:'ghost', onclick:()=>setPage('timer')},'Abrir Timer'),
+          h('button',{class:'ghost', onclick:()=>setPage('biblioteca')},'Biblioteca'),
+          h('button',{class:'ghost', onclick:()=>setPage('personal')},'Personal Virtual')
+        ]),
+        // Nutrição (questionário + planner)
+        ScreenNutrition(meta)
+      ]),
+    h('div',{class:'row'},[
+      h('button',{class:'ghost', onclick:()=>setPage('home')},'Sair')
+    ])
+  ]);
+}
+
+function ScreenCheckin(){
+  const p = state.project;
+  if(!p) return h('div',{class:'narrow'},[ h('h2',{},'Check-in'), h('p',{},'Nenhum projeto ativo.'), h('button',{onclick:()=>setPage('treinos')},'Voltar') ]);
+  const days = listDays(p.startDate, p.duration);
+  const isDone = iso => p.checkins.includes(iso);
+  const doneCount = p.checkins.length;
+  const pctDone = days.length? Math.round((doneCount / days.length) * 100) : 0;
+  let streak=0; { const d=new Date(); while(true){ const iso=d.toISOString().slice(0,10); if(!p.checkins.includes(iso)) break; streak++; d.setDate(d.getDate()-1); } }
+
+  function toggle(iso){
+    const has = p.checkins.includes(iso);
+    p.checkins = has? p.checkins.filter(d=>d!==iso) : [...p.checkins, iso];
+    persist(); render();
+  }
+
+  return h('div',{},[
+    h('h2',{},`✅ Check-in ${p.duration}d`),
+    h('div',{class:'row'},[
+      h('div',{class:'kpi'},[h('small',{},'Concluídos'), h('b',{},`${doneCount}/${days.length}`)]),
+      h('div',{class:'kpi'},[h('small',{},'Progresso'), h('b',{},`${pctDone}%`)]),
+      h('div',{class:'kpi'},[h('small',{},'Streak'), h('b',{},`${streak} dia(s)`)]),
+      h('button',{class:'ghost', onclick:()=>toggle(todayISO())}, p.checkins.includes(todayISO())?'Desmarcar hoje':'Marcar hoje')
+    ]),
+    h('div',{class:'checkin-grid'}, days.map(iso=> h('div',{
+      class:`cell ${isDone(iso)?'done':''} ${iso===todayISO()?'today':''}`, onclick:()=>toggle(iso)
+    },[ h('small',{},new Date(iso).toLocaleDateString()), h('b',{}, isDone(iso)?'Treinei':'—') ]))),
+    h('div',{class:'row', style:{marginTop:'10px'}},[ h('button',{onclick:()=>setPage('treinos')},'Voltar') ])
+  ]);
+}
+
+function ScreenBiblioteca(){
+  const items = [
+    { n:"Agachamento Livre", g:"Pernas", dica:"Pés na largura dos ombros, core ativo." },
+    { n:"Supino Barra", g:"Peito", dica:"Escápulas retraídas, trajetória controlada." },
+    { n:"Remada Curvada", g:"Costas", dica:"Coluna neutra, puxe com cotovelos." },
+    { n:"Desenvolvimento", g:"Ombros", dica:"Evite hiperextensão lombar." },
+    { n:"Prancha", g:"Core", dica:"Alinhe ombros e quadris." }
+  ];
+  return h('div',{},[
+    h('h2',{},'📚 Biblioteca de Exercícios'),
+    h('div',{class:'grid'}, items.map(it=> h('div',{class:'kpi'},[
+      h('b',{},it.n), h('br'), h('small',{},`Grupo: ${it.g}`), h('br'), h('small',{},`Dica: ${it.dica}`),
+      h('div',{style:{marginTop:'8px',height:'70px',border:'1px solid var(--line)',borderRadius:'8px',background:'rgba(34,211,238,.1)',display:'grid',placeItems:'center'}},[ h('small',{},'“Animação” demo') ])
+    ]))),
+    h('div',{class:'row', style:{marginTop:'10px'}},[ h('button',{class:'ghost', onclick:()=>setPage('home')},'Voltar') ])
+  ]);
+}
+
+function ScreenGraficos(){
+  const a = state.aluno, p= state.project;
+  return h('div',{},[
+    h('h2',{},'📊 Progresso (demo)'),
+    h('p',{},'Aqui você pode plugar uma lib de gráficos (Chart.js etc).'),
+    h('ul',{},[
+      h('li',{},['Aluno: ', h('b',{}, a?.nome||a?.id||'—')]),
+      h('li',{},['Projeto: ', p? `${p.checkins.length} check-ins de ${p.duration} dias`:'—'])
+    ]),
+    h('button',{class:'ghost', onclick:()=>setPage('home')},'Voltar')
+  ]);
+}
+
+function ScreenTimer(){
+  let sec=0, run=false;
+  let displayEl;
+  let startBtn, resetBtn;
+
+  function fmt(s){
+    const m=String(Math.floor(s/60)).padStart(2,'0');
+    const ss=String(s%60).padStart(2,'0');
+    return `${m}:${ss}`;
+  }
+
+  function tick(){
+    if(!run) return;
+    setTimeout(()=>{ sec++; displayEl.textContent=fmt(sec); tick(); },1000);
+  }
+
+  const rootDiv = h('div',{},[
+    h('h2',{},'⏱ Timer'),
+    (displayEl = h('div',{style:{fontSize:'40px', textAlign:'center'}, ariaLabel:'Cronômetro'},'00:00')),
+    h('div',{class:'row'},[
+      (startBtn = h('button',{onclick:()=>{
+        run=!run;
+        if(run){ tick(); startBtn.textContent='Pausar'; }
+        else { startBtn.textContent='Iniciar'; }
+      }},'Iniciar')),
+      (resetBtn = h('button',{class:'ghost', onclick:()=>{ sec=0; displayEl.textContent=fmt(sec); }},'Zerar')),
+      h('button',{class:'ghost', onclick:()=>{ sec+=60; displayEl.textContent=fmt(sec); }},'+60s'),
+      h('button',{class:'ghost', onclick:()=>setPage('home')},'Voltar')
+    ])
+  ]);
+
+  return rootDiv;
+}
+
+/* ===== Nutrição (Questionário + Planner) ===== */
+function ScreenNutrition(meta){
+  // Questionário
+  const pref = { goal:'estetica', mealsPerDay:5, allergies:'', restrictions: state.aluno?.restricoes||'', dislikes:'',
+                 proteinPref:'misto', carbPref:'misto', fatPref:'misto' };
+  let kcal = meta?.kcal || 2200;
+  let protein = meta?.macros?.protein || Math.round((+state.aluno?.peso||70)*2);
+  let fat = meta?.macros?.fat || 60;
+  let carbs = Math.max(0, Math.round((kcal - protein*4 - fat*9)/4));
+
+  function applyPlan(){
+    const meals = clamp(+mealsInput.value||5,3,7);
+    const names = ["Café da manhã","Almoço","Lanche","Jantar","Ceia"];
+    const pick = a=> a[Math.floor(Math.random()*a.length)];
+    const prot = pref.proteinPref==='frango'?["frango grelhado"]: pref.proteinPref==='peixe'?["tilápia","salmão"]: pref.proteinPref==='carne'?["patinho","coxão mole"]: pref.proteinPref==='vegetariano'?["ovo","tofu"]: pref.proteinPref==='vegano'?["tofu","grão-de-bico","lentilha"] : ["frango","ovo","atum","iogurte grego","tofu"];
+    const carb = pref.carbPref==='arroz'?["arroz","arroz integral"]: pref.carbPref==='batata'?["batata","batata doce"]: pref.carbPref==='massa'?["macarrão"]: pref.carbPref==='pao'?["pão integral"]: pref.carbPref==='aveia'?["aveia"]: ["arroz","batata","aveia","pão","tapioca"];
+    const fatA = pref.fatPref==='azeite'?["azeite"]: pref.fatPref==='oleaginosas'?["castanhas","amendoim"]: pref.fatPref==='abacate'?["abacate"]: ["azeite","castanhas","abacate"];
+
+    const plan = Array.from({length:meals}).map((_,i)=>({
+      name:names[i]||`Refeição ${i+1}`,
+      kcal: Math.round(kcal/meals),
+      protein: Math.round(protein/meals),
+      carbs: Math.round(carbs/meals),
+      fat: Math.round(fat/meals),
+      suggestion: `P: ${pick(prot)} • C: ${pick(carb)} • G: ${pick(fatA)}`
+    }));
+    // aplica no planner
+    const dias = ["Seg","Ter","Qua","Qui","Sex","Sáb","Dom"];
+    const refeicoes = ["Café","Almoço","Lanche","Jantar","Ceia"];
+    const toLine = m=> `~${m.kcal} kcal • ${m.protein}g P • ${m.carbs}g C • ${m.fat}g G — ${m.suggestion}`;
+    const grid={}; dias.forEach(d=>{ grid[d]={}; refeicoes.forEach((r,i)=> grid[d][r]= toLine(plan[i]||plan[plan.length-1])); });
+    state.mealGrid = grid; persist(); render();
+    alert('Plano nutricional aplicado ao Planner.');
+  }
+
+  // Planner
+  const dias = ["Seg","Ter","Qua","Qui","Sex","Sáb","Dom"];
+  const refeicoes = ["Café","Almoço","Lanche","Jantar","Ceia"];
+  function autoFill(){
+    const p=Math.round(protein||120), c=Math.round(carbs||200), f=Math.round(fat||60);
+    const mk=()=>`~${Math.round((kcal||2200)/5)} kcal • ${Math.round(p/5)}g P • ${Math.round(c/5)}g C • ${Math.round(f/5)}g G`;
+    const g={}; dias.forEach(d=>{ g[d]={}; refeicoes.forEach(r=> g[d][r]=mk()); });
+    state.mealGrid=g; persist(); render();
+  }
+  function editCell(d,r,val){ const g=state.mealGrid||{}; g[d]=g[d]||{}; g[d][r]=val; state.mealGrid=g; persist(); }
+
+  // UI
+  let mealsInput;
+  return h('div',{},[
+    h('h3',{},'🍎 Questionário Nutricional'),
+    h('div',{class:'grid'},[
+      select('Objetivo','goal',['emagrecimento','estetica','forca','definicao'],pref,'goal'),
+      (mealsInput = inputNum('Refeições/dia (3–7)',5)),
+      inputTxt('Alergias','allergies'), inputTxt('Restrições','restrictions', pref.restrictions),
+      inputTxt('Não gosto de…','dislikes'),
+      inputNum('Meta kcal',kcal,(v)=>{ kcal=+v||2200; carbs = Math.max(0, Math.round((kcal - protein*4 - fat*9)/4)); }),
+      inputNum('Proteína (g)',protein,(v)=>{ protein=+v||140; carbs = Math.max(0, Math.round((kcal - protein*4 - fat*9)/4)); }),
+      inputNum('Gordura (g)',fat,(v)=>{ fat=+v||60; carbs = Math.max(0, Math.round((kcal - protein*4 - fat*9)/4)); }),
+      inputNum('Carbo (g)',carbs,(v)=>{ carbs=+v||200; }),
+      select('Proteína','proteinPref',['misto','frango','peixe','carne','vegetariano','vegano'],pref,'proteinPref'),
+      select('Carbo','carbPref',['misto','arroz','batata','massa','pao','aveia'],pref,'carbPref'),
+      select('Gordura','fatPref',['misto','azeite','oleaginosas','abacate'],pref,'fatPref'),
+    ]),
+    h('div',{class:'row'},[
+      h('button',{onclick:applyPlan},'Gerar Plano Nutricional')
+    ]),
+    h('div',{style:{height:'10px'}}),
+    h('h3',{},'🥗 Planner de Refeições'),
+    h('div',{class:'row'},[
+      h('button',{class:'ghost', onclick:autoFill},'Auto-preencher por macros'),
+      h('button',{class:'ghost', onclick:()=>{ state.mealGrid=null; persist(); render(); }},'Limpar')
+    ]),
+    tablePlanner(dias,refeicoes, editCell)
+  ]);
+
+  function inputTxt(ph, key, initial=''){
+    return h('input',{placeholder:ph, value:initial, oninput:(e)=> (pref[key]=e.target.value)});
+  }
+  function inputNum(ph, initial, onChange){
+    return h('input',{type:'number', placeholder:ph, value:initial, oninput:(e)=> onChange?.(e.target.value)});
+  }
+  function select(_label, key, options, obj, k){
+    return h('select',{onchange:(e)=> (obj[k]=e.target.value)}, options.map(o=> h('option',{value:o, selected:obj[key||k]===o},o)));
+  }
+  function tablePlanner(dias,refeicoes, onEdit){
+    return h('div',{class:'table'},[
+      h('div',{class:'hdr'},[ h('div',{style:{width:'120px'}},''), ...refeicoes.map(r=> h('div',{style:{width:'220px'}},r)) ]),
+      ...dias.map(d=> h('div',{class:'row'},[
+        h('div',{style:{width:'120px', color:'var(--muted)'}},d),
+        ...refeicoes.map(r=> h('div',{style:{width:'220px'}},[
+          h('input',{value:(state.mealGrid?.[d]?.[r]||''), placeholder:'descrição / kcal / macros', oninput:(e)=> onEdit(d,r,e.target.value)})
+        ]))
+      ]))
+    ]);
+  }
+}
+
+function ScreenPersonal(){
+  // Chat DEMO (sem backend). Para usar API real, troque askCoach().
+  const list = h('div',{class:'chat'});
+  const input = h('input',{placeholder:'Digite sua dúvida…'});
+  const btn = h('button',{onclick:send},'Enviar');
+  const back = h('button',{class:'ghost', onclick:()=>setPage('treinos')},'Voltar');
+
+  const wrap = h('div',{},[
+    h('h2',{},'💬 Personal Virtual'),
+    h('small',{},'Modo DEMO — respondo localmente. (Depois você pode plugar uma API)'),
+    list,
+    h('div',{class:'row'},[input, btn, back])
+  ]);
+
+  const chat = [{role:'assistant', content:'Oi! Sou seu Personal Virtual. Pergunte sobre treino ou nutrição.'}];
+  renderChat();
+
+  function renderChat(){
+    list.innerHTML='';
+    chat.forEach(m=> list.appendChild( h('div',{class:`msg ${m.role}`}, m.content) ));
+    list.scrollTo({top:999999, behavior:'smooth'});
+  }
+  function askCoach(messages, context){
+    const last = messages[messages.length-1]?.content||'';
+    const objetivo = (state.aluno?.objetivo||'treino').toUpperCase();
+    return `Você perguntou: “${last}”. Meu conselho inicial (foco ${objetivo}): mantenha consistência, ajuste volume e intensidade ao seu nível, priorize proteína (1.8–2.2g/kg) e controle do sono (7–9h). Para dúvidas específicas, detalhe uma pergunta por vez.`;
+  }
+  function send(){
+    const q = (input.value||'').trim(); if(!q) return;
+    chat.push({role:'user', content:q}); renderChat(); input.value='';
+    setTimeout(()=>{ const reply = askCoach(chat, { aluno:state.aluno }); chat.push({role:'assistant', content:reply}); renderChat(); }, 300);
+  }
+  return wrap;
+}
+
+/* ===== Navegação/Container ===== */
+function Navbar(){
+  const tabs = [
+    ['treinos','Treinos'], ['checkin','Check-in'],
+    ['biblioteca','Biblioteca'], ['graficos','Gráficos'],
+    ['timer','Timer'], ['personal','Personal Virtual']
+  ];
+  return h('div',{class:'tabs'}, tabs.map(([k,label])=>
+    h('button',{class: state.page===k? 'active':'', onclick:()=>setPage(k)}, label)
+  ));
+}
+
+function ScreenRouter(){
+  if(state.page==='home') return ScreenHome();
+  if(state.page==='professor') return ScreenProfessor();
+  if(state.page==='aluno') return ScreenAlunoForm();
+
+  // páginas internas (requer aluno)
+  if(!state.aluno && ['treinos','checkin','biblioteca','graficos','timer','personal'].includes(state.page)){
+    return h('div',{class:'narrow'},[
+      h('h2',{},'Antes de continuar...'),
+      h('p',{},'Preencha seus dados como aluno.'),
+      h('div',{class:'row'},[
+        h('button',{onclick:()=>setPage('aluno')},'Sou Aluno'),
+        h('button',{class:'ghost', onclick:()=>setPage('home')},'Voltar')
+      ])
+    ]);
+  }
+
+  persist(); // salva estado atual
+
+  const body =
+    state.page==='treinos'? ScreenTreinos() :
+    state.page==='checkin'? ScreenCheckin() :
+    state.page==='biblioteca'? ScreenBiblioteca() :
+    state.page==='graficos'? ScreenGraficos() :
+    state.page==='timer'? ScreenTimer() :
+    state.page==='personal'? ScreenPersonal() :
+    ScreenHome();
+
+  if(state.aluno && ['treinos','checkin','biblioteca','graficos','timer','personal'].includes(state.page)){
+    return h('div',{},[
+      h('div',{class:'row', style:{justifyContent:'space-between'}},[
+        h('div',{},[ h('h2',{},'FitForge'), h('small',{}, state.aluno?.nome? `Aluno: ${state.aluno.nome} (${state.aluno.id})` : '') ]),
+        Navbar()
+      ]),
+      body
+    ]);
+  }
+  return body;
+}
+
+function persist(){
+  if(!state.aluno?.id) return;
+  const cur = loadStudent(state.aluno.id) || {...state.aluno};
+  saveStudent(state.aluno.id, { ...cur, project:state.project, mealGrid:state.mealGrid });
+}
+
+/* ===== Render inicial ===== */
+function render(){
+  root.innerHTML = '';
+  root.appendChild( ScreenRouter() );
+}
+render();
+</script>
+</body>
+</html>
